@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use ardia_engine::EngineTabId;
+use ardia_state::splits::SplitSide;
 use ardia_state::{Action, TabId, WindowId};
 use serde_json::{Value, json};
 
@@ -10,8 +11,15 @@ use crate::link_clicks::NoteFrom;
 pub const PAGE_OPENS_WITHIN: Duration = Duration::from_millis(1500);
 pub const LATE_TABS_WITHIN: Duration = Duration::from_secs(5);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandoffKind {
+    Peek,
+    Split,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PeekHandoff {
+    pub kind: HandoffKind,
     pub window: WindowId,
     pub url: String,
     pub click_px: Option<[f32; 2]>,
@@ -40,17 +48,26 @@ impl TabOrigin {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HandoffArrival {
     Peek(Option<[f32; 2]>),
+    Split,
     LateDuplicate,
 }
 
 impl PeekHandoff {
     pub fn new(window: WindowId, url: String, click_px: Option<[f32; 2]>, at: Instant) -> Self {
         Self {
+            kind: HandoffKind::Peek,
             window,
             url,
             click_px,
             at,
             opened_here: false,
+        }
+    }
+
+    pub fn split(window: WindowId, url: String, at: Instant) -> Self {
+        Self {
+            kind: HandoffKind::Split,
+            ..Self::new(window, url, None, at)
         }
     }
 
@@ -69,7 +86,10 @@ impl PeekHandoff {
         }
         match (self.opened_here, origin) {
             (false, TabOrigin::OtherClick) => None,
-            (false, _) => Some(HandoffArrival::Peek(self.click_px)),
+            (false, _) => Some(match self.kind {
+                HandoffKind::Peek => HandoffArrival::Peek(self.click_px),
+                HandoffKind::Split => HandoffArrival::Split,
+            }),
             (true, TabOrigin::PeekHandoff) => Some(HandoffArrival::LateDuplicate),
             (true, _) => None,
         }
@@ -84,7 +104,14 @@ impl PeekHandoff {
     }
 
     pub fn open_action(&self, source: TabId) -> Action {
-        open_peek_action(&self.window, &self.url, &source, self.click_px)
+        match self.kind {
+            HandoffKind::Peek => open_peek_action(&self.window, &self.url, &source, self.click_px),
+            HandoffKind::Split => Action::OpenSplitPane {
+                window: self.window.clone(),
+                side: SplitSide::Right,
+                url: Some(self.url.clone()),
+            },
+        }
     }
 }
 
@@ -338,6 +365,65 @@ mod tests {
             "https://example.com/a\u{0}",
         ] {
             assert!(!waiting.refused_by(Some(&json!({ "url": near }))), "{near}");
+        }
+    }
+
+    #[test]
+    fn the_tab_the_page_opened_for_a_split_link_joins_a_split() {
+        let split = PeekHandoff::split(
+            WindowId::new("w-1"),
+            "https://example.com/a".to_owned(),
+            Instant::now(),
+        );
+        for origin in [TabOrigin::PeekHandoff, TabOrigin::Unknown] {
+            assert_eq!(
+                split.arrival(&WindowId::new("w-1"), "https://example.com/a", origin),
+                Some(HandoffArrival::Split),
+                "{origin:?}"
+            );
+        }
+        assert_eq!(
+            split.arrival(
+                &WindowId::new("w-1"),
+                "https://example.com/a",
+                TabOrigin::OtherClick
+            ),
+            None
+        );
+        assert_eq!(
+            split.arrival(
+                &WindowId::new("w-1"),
+                "https://example.com/b",
+                TabOrigin::PeekHandoff
+            ),
+            None
+        );
+        let mut opened_here = split;
+        opened_here.opened_here = true;
+        assert_eq!(
+            opened_here.arrival(
+                &WindowId::new("w-1"),
+                "https://example.com/a",
+                TabOrigin::PeekHandoff
+            ),
+            Some(HandoffArrival::LateDuplicate)
+        );
+    }
+
+    #[test]
+    fn a_split_link_the_page_couldnt_open_opens_a_split_pane_here() {
+        let split = PeekHandoff::split(
+            WindowId::new("w-1"),
+            "https://example.com/a".to_owned(),
+            Instant::now(),
+        );
+        match split.open_action(TabId::new("tab-a")) {
+            Action::OpenSplitPane { window, side, url } => {
+                assert_eq!(window, WindowId::new("w-1"));
+                assert_eq!(side, SplitSide::Right);
+                assert_eq!(url.as_deref(), Some("https://example.com/a"));
+            }
+            other => panic!("expected OpenSplitPane, got {other:?}"),
         }
     }
 

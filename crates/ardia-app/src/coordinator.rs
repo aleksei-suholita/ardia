@@ -298,6 +298,7 @@ pub struct Bridge {
     pub(crate) link_peeks: HashMap<TabId, std::time::Instant>,
     pub(crate) link_keys_applied: Option<(&'static str, &'static str)>,
     pub(crate) peek_handoffs: HashMap<TabId, crate::peek_handoff::PeekHandoff>,
+    pub(crate) split_handoffs: HashSet<ardia_engine::EngineTabId>,
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
     pub(crate) waiting_hellos: crate::peek_links::WaitingHellos,
     pub(crate) page_notes: crate::page_notifications::Book,

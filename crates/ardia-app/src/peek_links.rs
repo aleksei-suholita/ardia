@@ -573,6 +573,12 @@ impl AppCoordinator {
         let in_peek = listed.live.peek;
         match action {
             LinkAction::Split => {
+                if let Some(engine_tab) = reported_by_top_page.filter(|_| !little) {
+                    let handoff =
+                        crate::peek_handoff::PeekHandoff::split(window, url, Instant::now());
+                    self.hand_peek_to_page(engine_tab, tab, handoff);
+                    return;
+                }
                 if let Err(problem) = self.dispatch_action(Action::OpenSplitPane {
                     window,
                     side: SplitSide::Right,

@@ -191,9 +191,13 @@ impl AppCoordinator {
                 }
                 return bound;
             }
+            Some(HandoffArrival::Split) => {
+                self.bridge.lock().split_handoffs.insert(engine_tab);
+                return false;
+            }
             Some(HandoffArrival::LateDuplicate) => {
                 log::info!(
-                    "the tab {opener}'s page opened for its peek landed after Ardia opened that peek, so it closes"
+                    "the tab {opener}'s page opened for its peek or split landed after Ardia opened it, so it closes"
                 );
                 self.bridge.lock().closing_tabs.insert(engine_tab);
                 if let Some(engine) = self.engine() {
