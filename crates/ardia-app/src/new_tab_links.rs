@@ -184,6 +184,11 @@ impl AppCoordinator {
                 ardia_telemetry::counts::count("peek_handoffs_opened_by_page");
                 return self.bind_link_peek(engine_tab, window, opener, disposition, url, click_px);
             }
+            Some(HandoffArrival::Split) => {
+                ardia_telemetry::counts::count("split_handoffs_opened_by_page");
+                self.bridge.lock().split_handoffs.insert(engine_tab);
+                return false;
+            }
             Some(HandoffArrival::AlreadyOpen) => {
                 ardia_telemetry::counts::count("peek_handoffs_late_tabs_closed");
                 self.bridge.lock().closing_tabs.insert(engine_tab);

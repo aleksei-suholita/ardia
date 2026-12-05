@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use ardia_engine::{EngineTabId, PageMessage};
+use ardia_state::splits::SplitSide;
 use ardia_state::{Action, TabId, WindowId};
 use serde_json::{Value, json};
 
@@ -9,8 +10,15 @@ use crate::coordinator::AppCoordinator;
 pub const PAGE_OPENS_WITHIN: Duration = Duration::from_millis(1500);
 pub const LATE_TAB_WITHIN: Duration = Duration::from_secs(10);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandoffKind {
+    Peek,
+    Split,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PeekHandoff {
+    pub kind: HandoffKind,
     pub window: WindowId,
     pub url: String,
     pub click_px: Option<[f32; 2]>,
@@ -21,17 +29,26 @@ pub struct PeekHandoff {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HandoffArrival {
     Peek(Option<[f32; 2]>),
+    Split,
     AlreadyOpen,
 }
 
 impl PeekHandoff {
     pub fn new(window: WindowId, url: String, click_px: Option<[f32; 2]>, at: Instant) -> Self {
         Self {
+            kind: HandoffKind::Peek,
             window,
             url,
             click_px,
             at,
             opened_here: false,
+        }
+    }
+
+    pub fn split(window: WindowId, url: String, at: Instant) -> Self {
+        Self {
+            kind: HandoffKind::Split,
+            ..Self::new(window, url, None, at)
         }
     }
 
@@ -43,7 +60,10 @@ impl PeekHandoff {
         if self.opened_here {
             (age <= LATE_TAB_WITHIN).then_some(HandoffArrival::AlreadyOpen)
         } else {
-            (age <= PAGE_OPENS_WITHIN).then_some(HandoffArrival::Peek(self.click_px))
+            (age <= PAGE_OPENS_WITHIN).then_some(match self.kind {
+                HandoffKind::Peek => HandoffArrival::Peek(self.click_px),
+                HandoffKind::Split => HandoffArrival::Split,
+            })
         }
     }
 
@@ -57,7 +77,14 @@ impl PeekHandoff {
     }
 
     pub fn open_action(&self, source: TabId) -> Action {
-        open_peek_action(&self.window, &self.url, &source, self.click_px)
+        match self.kind {
+            HandoffKind::Peek => open_peek_action(&self.window, &self.url, &source, self.click_px),
+            HandoffKind::Split => Action::OpenSplitPane {
+                window: self.window.clone(),
+                side: SplitSide::Right,
+                url: Some(self.url.clone()),
+            },
+        }
     }
 }
 
@@ -274,6 +301,38 @@ mod tests {
             "https://example.com/a\u{0}",
         ] {
             assert!(!waiting.refused_by(Some(&json!({ "url": near }))), "{near}");
+        }
+    }
+
+    #[test]
+    fn the_tab_the_page_opened_for_a_split_link_joins_a_split() {
+        let at = Instant::now();
+        let split =
+            PeekHandoff::split(WindowId::new("w-1"), "https://example.com/a".to_owned(), at);
+        assert_eq!(
+            split.arrival(&WindowId::new("w-1"), "https://example.com/a", at),
+            Some(HandoffArrival::Split)
+        );
+        assert_eq!(
+            split.arrival(&WindowId::new("w-1"), "https://example.com/b", at),
+            None
+        );
+    }
+
+    #[test]
+    fn a_split_link_the_page_couldnt_open_opens_a_split_pane_here() {
+        let split = PeekHandoff::split(
+            WindowId::new("w-1"),
+            "https://example.com/a".to_owned(),
+            Instant::now(),
+        );
+        match split.open_action(TabId::new("tab-a")) {
+            Action::OpenSplitPane { window, side, url } => {
+                assert_eq!(window, WindowId::new("w-1"));
+                assert_eq!(side, SplitSide::Right);
+                assert_eq!(url.as_deref(), Some("https://example.com/a"));
+            }
+            other => panic!("expected OpenSplitPane, got {other:?}"),
         }
     }
 
